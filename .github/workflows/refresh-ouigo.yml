@@ -1,5 +1,11 @@
 name: Renovar horario Ouigo
 on:
+  push:
+    branches: [main]
+    paths:
+      - refresh_ouigo.py
+      - test_updater.py
+      - .github/workflows/refresh-ouigo.yml
   schedule:
     - cron: '17 6 * * *'
   workflow_dispatch:
@@ -27,6 +33,7 @@ jobs:
       - name: Verificar el publicador
         run: python3 -m unittest -v test_updater.py
       - name: Descargar y validar el último GTFS
+        id: timetable
         env:
           NAP_API_KEY: ${{ secrets.NAP_API_KEY }}
         shell: bash
@@ -43,6 +50,7 @@ jobs:
           echo "::error::No se pudo renovar Ouigo tras tres intentos. Se conserva la publicación anterior."
           exit 1
       - name: Publicar solo los datos y su atribución
+        if: steps.timetable.outputs.publish == 'true'
         run: |
           git config user.name 'Rail Radar updater'
           git config user.email 'railradar-updater@users.noreply.github.com'
@@ -52,12 +60,15 @@ jobs:
             git push
           fi
       - name: Configurar GitHub Pages
+        if: steps.timetable.outputs.publish == 'true'
         uses: actions/configure-pages@v5
       - name: Preparar los datos públicos
+        if: steps.timetable.outputs.publish == 'true'
         uses: actions/upload-pages-artifact@v4
         with:
           path: docs
       - name: Publicar los datos (intento 1 de 3)
+        if: steps.timetable.outputs.publish == 'true'
         id: deployment
         continue-on-error: true
         uses: actions/deploy-pages@v4

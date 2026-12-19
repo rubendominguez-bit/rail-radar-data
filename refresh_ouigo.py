@@ -19,6 +19,52 @@ MAX_DOWNLOAD = 20_000_000
 MAX_EXPANDED = 80_000_000
 
 
+class ExpiredTimetable(ValueError):
+    """A valid feed with no remaining service. Retry on the next daily run."""
+
+
+def service_range(files, trips):
+    """Only count days with a trip, after applying GTFS exceptions."""
+    services = {trip["service_id"] for trip in trips}
+    weekdays = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+    dates = []
+    removed = set()
+
+    def day(value):
+        if len(value) != 8 or not value.isdigit():
+            raise ValueError("Invalid service date")
+        return dt.datetime.strptime(value, "%Y%m%d").date()
+
+    for row in csv.DictReader(io.StringIO(files.get("calendar_dates.txt", ""))):
+        service = row["service_id"]
+        date = day(row["date"])
+        if row["exception_type"] == "2":
+            removed.add((service, date))
+        elif row["exception_type"] == "1":
+            if service in services:
+                dates.append(date)
+        else:
+            raise ValueError("Invalid service exception")
+
+    for row in csv.DictReader(io.StringIO(files.get("calendar.txt", ""))):
+        service = row["service_id"]
+        start, end = day(row["start_date"]), day(row["end_date"])
+        if start > end or any(row[key] not in ("0", "1") for key in weekdays):
+            raise ValueError("Invalid weekly service")
+        if service not in services or not any(row[key] == "1" for key in weekdays):
+            continue
+        # Find the first and last active day without expanding the whole calendar.
+        for bound, direction in ((start, 1), (end, -1)):
+            for offset in range((end - start).days + 1):
+                date = bound + dt.timedelta(days=direction * offset)
+                if row[weekdays[date.weekday()]] == "1" and (service, date) not in removed:
+                    dates.append(date)
+                    break
+    if not dates:
+        raise ValueError("No published service dates")
+    return min(dates).strftime("%Y%m%d"), max(dates).strftime("%Y%m%d")
+
+
 def fetch(url, key=None):
     parsed = urllib.parse.urlsplit(url)
     if parsed.scheme != "https" or parsed.username or parsed.password:
@@ -86,25 +132,14 @@ def inspect_gtfs(data):
         trips = list(csv.DictReader(io.StringIO(files["trips.txt"])))
         if not stops or not trips:
             raise ValueError("Empty GTFS")
-        dates = []
-        for row in csv.DictReader(io.StringIO(files.get("calendar.txt", ""))):
-            if row.get("start_date") and row.get("end_date"):
-                dates += [row["start_date"], row["end_date"]]
-        for row in csv.DictReader(io.StringIO(files.get("calendar_dates.txt", ""))):
-            if row.get("exception_type") == "1" and row.get("date"):
-                dates.append(row["date"])
-        if not dates:
-            raise ValueError("No published service dates")
-        for date in dates:
-            dt.datetime.strptime(date, "%Y%m%d")
-        return min(dates), max(dates)
+        return service_range(files, trips)
 
 
 def publish(output, data, metadata, now=None):
     start, end = inspect_gtfs(data)
     now = now or dt.datetime.now(dt.timezone.utc)
     if end < now.strftime("%Y%m%d"):
-        raise ValueError("The NAP timetable has expired; keeping the last publication")
+        raise ExpiredTimetable(end)
     digest = hashlib.sha256(data).hexdigest()
     filename = f"ouigo-{digest}.zip"
     manifest = {
@@ -125,7 +160,7 @@ def publish(output, data, metadata, now=None):
     return manifest
 
 
-def main():
+def main(now=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", default="docs")
     args = parser.parse_args()
@@ -136,7 +171,14 @@ def main():
     link = api(f"/api/v2/fichero/{item['id']}/descarga", key)["enlaceDescarga"]
     # The API key is deliberately absent from the archive download request.
     data = fetch(link)
-    result = publish(args.output, data, item)
+    try:
+        result = publish(args.output, data, item, now)
+    except ExpiredTimetable as expired:
+        print(f"Sin novedades. Último servicio del NAP: {expired}. Se comprobará de nuevo mañana.")
+        return
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            print("publish=true", file=output)
     print(f"Ouigo timetable verified: file {result['fileID']}, valid until {result['validUntil']}")
 
 

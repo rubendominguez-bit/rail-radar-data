@@ -10,7 +10,9 @@ Publicación activa en un repositorio público de GitHub, con GitHub Actions y G
 
 El trabajo comprueba diariamente a las 06:17 UTC el último fichero GTFS validado del conjunto 1515. Descarga el enlace temporal emitido por el NAP sin enviar la clave al almacén del fichero. Valida estructura, límites, calendarios y caducidad antes de publicar. La app solo recibe el GTFS público y metadatos con hash SHA-256; nunca recibe la clave ni el enlace firmado temporal.
 
-Si falla la renovación, el trabajo falla y conserva la última publicación válida. GitHub puede retrasar los trabajos programados; la app debe comprobar la vigencia del calendario y no asumir una renovación exitosa. El manifiesto cambia con cada comprobación correcta y su commit mantiene actividad en el repositorio. No se declara una fecha de consulta nueva cuando el NAP falla.
+Si el último calendario válido ya terminó, el trabajo finaliza correctamente y vuelve a comprobarlo al día siguiente. Conserva el manifiesto sin alterar `checkedAt` y omite el despliegue. El rango refleja días de servicio de los viajes incluidos, con sus excepciones. El último día se considera válido hasta el final de la jornada UTC.
+
+Los errores de descarga o validación se reintentan hasta tres veces. Si persisten, GitHub marca el trabajo como fallido. Los despliegues también tienen tres intentos. La programación diaria se mantiene y los cambios del publicador en main activan una comprobación adicional. Las actualizaciones de datos en docs no disparan el trabajo. La app debe comprobar la vigencia del calendario.
 
 La publicación contiene datos programados, sin retrasos ni confirmaciones de circulación. Los avisos de ADIF y los comunicados oficiales del operador se consultan por separado.
 
